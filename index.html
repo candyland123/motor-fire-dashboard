@@ -1,0 +1,486 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>🔥 电机火灾预警监控</title>
+<script src="https://unpkg.com/mqtt/dist/mqtt.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.0/dist/chart.umd.min.js"></script>
+<style>
+:root {
+    --bg: #0a0e17; --card: #111827; --border: #1e293b;
+    --text: #e2e8f0; --sub: #94a3b8;
+    --safe: #22c55e; --low: #eab308; --medium: #f97316; --high: #ef4444;
+    --accent: #3b82f6;
+}
+* { margin:0; padding:0; box-sizing:border-box; }
+body { background: var(--bg); color: var(--text); font-family: 'Segoe UI', system-ui, sans-serif; min-height: 100vh; padding: 16px; }
+.header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 16px; flex-wrap: wrap; gap: 8px; }
+.header h1 { font-size: 1.5rem; }
+.status-badge { display: inline-flex; align-items: center; gap: 6px; padding: 6px 14px; border-radius: 20px; font-weight: 600; font-size: 0.9rem; }
+.status-safe { background: #166534; color: var(--safe); }
+.status-low { background: #422006; color: var(--low); }
+.status-medium { background: #431407; color: var(--medium); }
+.status-high { background: #450a0a; color: var(--high); animation: pulse 1s infinite; }
+@keyframes pulse { 0%,100%{opacity:1} 50%{opacity:0.5} }
+.conn-dot { width:8px; height:8px; border-radius:50%; }
+.conn-ok { background: var(--safe); }
+.conn-err { background: var(--high); }
+.conn-info { color: var(--sub); font-size:0.8rem; }
+
+.grid { display:grid; gap:14px; grid-template-columns: 1fr 1fr; }
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 12px; padding: 16px; }
+.card h2 { font-size: 0.95rem; color: var(--sub); margin-bottom: 10px; }
+.span2 { grid-column: span 2; }
+
+.risk-value { font-size: 4rem; font-weight: 800; line-height:1; }
+.risk-label { font-size: 1.1rem; margin-top:4px; }
+.risk-safe { color: var(--safe); } .risk-low { color: var(--low); }
+.risk-medium { color: var(--medium); } .risk-high { color: var(--high); }
+
+.sensor-grid { display:grid; grid-template-columns:1fr 1fr; gap:8px; }
+.sensor-item { background: rgba(255,255,255,0.03); border-radius: 8px; padding: 10px 12px; text-align: center; }
+.sensor-item .val { font-size: 1.3rem; font-weight: 700; }
+.sensor-item .label { font-size: 0.75rem; color: var(--sub); }
+
+.chart-wrap { position:relative; height:220px; }
+.chart-wrap canvas { width:100% !important; }
+
+/* ---- Thermal ---- */
+.thermal-row { display:flex; gap:16px; align-items:stretch; flex-wrap:wrap; }
+.thermal-canvas-wrap { position:relative; border-radius:8px; overflow:hidden; border:2px solid var(--border); background:#000; flex-shrink:0; }
+.thermal-canvas { display:block; image-rendering:pixelated; }
+.thermal-tooltip { position:absolute; pointer-events:none; display:none; background:rgba(0,0,0,0.85); color:#fff; font-size:0.75rem; padding:4px 8px; border-radius:4px; white-space:nowrap; font-family:monospace; z-index:10; }
+.thermal-overlay { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; background:rgba(0,0,0,0.55); color:var(--sub); font-size:0.82rem; pointer-events:none; transition:opacity 0.3s; }
+.thermal-overlay.ok { opacity:0; }
+.thermal-info-panel { display:flex; flex-direction:column; gap:10px; justify-content:center; min-width:120px; }
+.thermal-info-panel .th-row { display:flex; justify-content:space-between; gap:16px; font-size:0.82rem; }
+.thermal-info-panel .th-row span:first-child { color:var(--sub); }
+.thermal-info-panel .th-row span:last-child { font-family:monospace; font-weight:600; }
+.thermal-info-panel .th-hot { color:var(--high) !important; }
+.thermal-legend-box { display:flex; gap:6px; align-items:stretch; }
+.thermal-gradient { width:14px; border-radius:4px; background: linear-gradient(to bottom, #ff0000 0%, #ff4400 10%, #ff8800 25%, #ffcc00 40%, #88cc00 55%, #44cc44 65%, #22aaaa 80%, #2266ff 90%, #0000ff 100%); }
+.thermal-ticks { display:flex; flex-direction:column; justify-content:space-between; font-size:0.7rem; color:var(--sub); }
+
+.alert-list { max-height:150px; overflow-y:auto; font-size:0.82rem; }
+.alert-item { padding:4px 0; border-bottom:1px solid var(--border); }
+.alert-item.high { color: var(--high); } .alert-item.medium { color: var(--medium); } .alert-item.low { color: var(--low); }
+
+.config-toggle { background: var(--card); border:1px solid var(--border); color: var(--sub); padding:6px 12px; border-radius:6px; cursor:pointer; font-size:0.8rem; }
+.config-panel { display:none; background: var(--card); border:1px solid var(--border); border-radius:12px; padding:16px; margin-top:12px; gap:10px; grid-template-columns:1fr 1fr; }
+.config-panel.show { display:grid; }
+.config-panel label { font-size:0.8rem; color:var(--sub); }
+.config-panel input { width:100%; background:var(--bg); border:1px solid var(--border); color:var(--text); padding:8px; border-radius:6px; font-size:0.85rem; }
+.config-panel .span2 { grid-column:span 2; }
+.btn { background: var(--accent); color:#fff; border:none; padding:8px 16px; border-radius:6px; cursor:pointer; font-size:0.85rem; }
+.btn:hover { opacity:0.85; }
+
+@media (max-width:768px) { .grid { grid-template-columns: 1fr; } .span2 { grid-column: span 1; } }
+</style>
+</head>
+<body>
+
+<div class="header">
+    <h1>🔥 电机火灾预警监控</h1>
+    <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+        <span id="statusBadge" class="status-badge status-safe"><span class="conn-dot conn-ok"></span> ● 安全</span>
+        <span class="conn-info" id="lastUpdate">等待数据...</span>
+        <button class="config-toggle" onclick="toggleConfig()">⚙ 设置</button>
+    </div>
+</div>
+
+<div class="config-panel" id="configPanel">
+    <label>Broker 地址</label><input id="cfgHost" placeholder="broker.emqx.io">
+    <label>端口 (WS)</label><input id="cfgPort" value="8083" placeholder="8083">
+    <label>用户名</label><input id="cfgUser" placeholder="无鉴权则留空">
+    <label>密码</label><input id="cfgPass" type="password" placeholder="无鉴权则留空">
+    <label>数据主题</label><input id="cfgDataTopic" value="candyland/data">
+    <label>热成像主题</label><input id="cfgThermalTopic" value="candyland/thermal">
+    <label>报警主题</label><input id="cfgAlertTopic" value="candyland/alert">
+    <label>客户端ID</label><input id="cfgClientId" value="dashboard_web">
+    <div class="span2" style="display:flex;gap:8px;">
+        <button class="btn" onclick="saveConfig()">💾 保存并重连</button>
+        <button class="btn" style="background:#444;" onclick="toggleConfig()">取消</button>
+    </div>
+</div>
+
+<div class="grid" style="margin-top:14px;">
+
+    <!-- 风险值 -->
+    <div class="card" style="text-align:center;">
+        <h2>当前风险值</h2>
+        <div class="risk-value risk-safe" id="riskVal">--</div>
+        <div class="risk-label risk-safe" id="riskLabel">等待数据</div>
+    </div>
+
+    <!-- 传感器 -->
+    <div class="card">
+        <h2>传感器数值</h2>
+        <div class="sensor-grid">
+            <div class="sensor-item"><div class="val" id="svTemp">--</div><div class="label">温度 °C</div></div>
+            <div class="sensor-item"><div class="val" id="svHum">--</div><div class="label">湿度 %</div></div>
+            <div class="sensor-item"><div class="val" id="svVoc">--</div><div class="label">VOC</div></div>
+            <div class="sensor-item"><div class="val" id="svSmoke">--</div><div class="label">烟雾</div></div>
+            <div class="sensor-item"><div class="val" id="svH2">--</div><div class="label">氢气 H₂</div></div>
+            <div class="sensor-item"><div class="val" id="svCO">--</div><div class="label">CO</div></div>
+        </div>
+    </div>
+
+    <!-- 温度 & 风险趋势 -->
+    <div class="card span2">
+        <h2>温度 & 风险趋势（最近 5 分钟）</h2>
+        <div class="chart-wrap"><canvas id="chartTrend"></canvas></div>
+    </div>
+
+    <!-- 气体趋势 -->
+    <div class="card span2">
+        <h2>气体传感器趋势</h2>
+        <div class="chart-wrap"><canvas id="chartGas"></canvas></div>
+    </div>
+
+    <!-- 热成像 2D -->
+    <div class="card span2">
+        <h2>📷 热成像 MLX90640 (32×24)</h2>
+        <div class="thermal-row">
+            <div class="thermal-canvas-wrap" id="thermalWrap">
+                <canvas id="thermalCanvas" class="thermal-canvas" width="320" height="240"></canvas>
+                <div class="thermal-overlay" id="thermalOverlay">⏳ 等待热成像数据... (每30秒刷新)</div>
+                <div class="thermal-tooltip" id="thermalTip"></div>
+            </div>
+            <div class="thermal-info-panel">
+                <div class="th-row"><span>热点数 (&gt;60°C)</span><span class="th-hot" id="thHot">--</span></div>
+                <div class="th-row"><span>最高温度</span><span style="color:#ff4444;" id="thMax">-- °C</span></div>
+                <div class="th-row"><span>平均温度</span><span style="color:#ffcc00;" id="thAvg">-- °C</span></div>
+                <div class="th-row"><span>最低温度</span><span style="color:#4488ff;" id="thMin">-- °C</span></div>
+                <div class="th-row"><span>热成像帧</span><span id="thStatus">等待中</span></div>
+                <div class="thermal-legend-box" style="margin-top:4px;">
+                    <div class="thermal-gradient"></div>
+                    <div class="thermal-ticks"><span>高</span><span></span><span></span><span></span><span>低</span></div>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- 预测 & 报警 -->
+    <div class="card">
+        <h2>风险预测</h2>
+        <div class="sensor-grid" style="margin-bottom:10px;">
+            <div class="sensor-item"><div class="val" id="pv30s">--</div><div class="label">30秒预测</div></div>
+            <div class="sensor-item"><div class="val" id="pv60s">--</div><div class="label">60秒预测</div></div>
+            <div class="sensor-item"><div class="val" id="pvTTH">--</div><div class="label">距高风险(s)</div></div>
+            <div class="sensor-item"><div class="val" id="pvR2">--</div><div class="label">可信度 R²</div></div>
+        </div>
+        <h2 style="margin-top:10px;">📨 报警记录</h2>
+        <div class="alert-list" id="alertList"><div style="color:var(--sub);">暂无报警</div></div>
+    </div>
+
+</div>
+
+<script>
+// ==================== Config ====================
+const DEFAULTS = {
+    host: 'broker.emqx.io', port: '8083', user: '', pass: '',
+    dataTopic: 'candyland/data', thermalTopic: 'candyland/thermal',
+    alertTopic: 'candyland/alert',
+    clientId: 'dashboard_' + Math.random().toString(36).slice(2,8)
+};
+function loadConfig() {
+    const saved = localStorage.getItem('fire_dashboard_cfg');
+    return saved ? {...DEFAULTS, ...JSON.parse(saved)} : {...DEFAULTS};
+}
+function saveConfig() {
+    const cfg = {
+        host: document.getElementById('cfgHost').value.trim() || DEFAULTS.host,
+        port: document.getElementById('cfgPort').value.trim() || DEFAULTS.port,
+        user: document.getElementById('cfgUser').value.trim(),
+        pass: document.getElementById('cfgPass').value.trim(),
+        dataTopic: document.getElementById('cfgDataTopic').value.trim() || DEFAULTS.dataTopic,
+        thermalTopic: document.getElementById('cfgThermalTopic').value.trim() || DEFAULTS.thermalTopic,
+        alertTopic: document.getElementById('cfgAlertTopic').value.trim() || DEFAULTS.alertTopic,
+        clientId: document.getElementById('cfgClientId').value.trim() || DEFAULTS.clientId,
+    };
+    localStorage.setItem('fire_dashboard_cfg', JSON.stringify(cfg));
+    toggleConfig(); connectMQTT();
+}
+function fillConfig() {
+    const c = loadConfig();
+    ['cfgHost','cfgPort','cfgUser','cfgPass','cfgDataTopic','cfgThermalTopic','cfgAlertTopic','cfgClientId'].forEach(id => {
+        document.getElementById(id).value = c[id.replace('cfg','').toLowerCase().replace('topic','Topic')] ?? '';
+    });
+    document.getElementById('cfgHost').value = c.host;
+    document.getElementById('cfgPort').value = c.port;
+    document.getElementById('cfgUser').value = c.user;
+    document.getElementById('cfgPass').value = c.pass;
+    document.getElementById('cfgDataTopic').value = c.dataTopic;
+    document.getElementById('cfgThermalTopic').value = c.thermalTopic;
+    document.getElementById('cfgAlertTopic').value = c.alertTopic;
+    document.getElementById('cfgClientId').value = c.clientId;
+}
+function toggleConfig() {
+    document.getElementById('configPanel').classList.toggle('show');
+    if (document.getElementById('configPanel').classList.contains('show')) fillConfig();
+}
+
+// ==================== MQTT ====================
+let mqttClient = null, currentConfig = null;
+
+function connectMQTT() {
+    const c = loadConfig(); currentConfig = c;
+    if (mqttClient) { try { mqttClient.end(true); } catch(e){} }
+
+    const wsUrl = `wss://${c.host}:${c.port === '8083' ? '8084' : c.port}/mqtt`;
+    const wsFallback = `ws://${c.host}:${c.port}/mqtt`;
+    const opts = { clientId: c.clientId, clean: true, keepalive: 30, reconnectPeriod: 5000, connectTimeout: 10000 };
+    if (c.user) { opts.username = c.user; opts.password = c.pass; }
+
+    console.log('[MQTT] Connecting...');
+    setConnStatus('connecting');
+
+    try { mqttClient = mqtt.connect(wsUrl, opts); }
+    catch(e) {
+        try { mqttClient = mqtt.connect(wsFallback, opts); }
+        catch(e2) { setConnStatus('error'); return; }
+    }
+
+    mqttClient.on('connect', () => {
+        console.log('[MQTT] Connected');
+        setConnStatus('connected');
+        mqttClient.subscribe([c.dataTopic, c.thermalTopic, c.alertTopic], (err) => {
+            console.log(err ? '[MQTT] Subscribe FAIL: '+err : '[MQTT] Subscribed OK');
+        });
+    });
+
+    mqttClient.on('message', (topic, payload) => {
+        try {
+            const msg = JSON.parse(payload.toString());
+            if (topic === c.dataTopic)   handleData(msg);
+            else if (topic === c.thermalTopic) handleThermal(msg);
+            else if (topic === c.alertTopic)  handleAlert(msg);
+        } catch(e) { console.warn('[MQTT] Parse:', e.message); }
+    });
+
+    mqttClient.on('error', (e) => { console.error('[MQTT] Error:', e); setConnStatus('error'); });
+    mqttClient.on('close', () => setConnStatus('error'));
+    mqttClient.on('reconnect', () => setConnStatus('connecting'));
+}
+
+function setConnStatus(s) {
+    const el = document.querySelector('.conn-dot'); if (!el) return;
+    el.className = s === 'connected' ? 'conn-dot conn-ok' : 'conn-dot conn-err';
+    if (s === 'connecting') { el.className = 'conn-dot'; el.style.background = '#eab308'; }
+}
+
+// ==================== Data ====================
+const LEVEL_NAMES = ['安全','低风险','中风险','高风险'];
+const LEVEL_CLASSES = ['risk-safe','risk-low','risk-medium','risk-high'];
+const STATUS_CLASSES = ['status-safe','status-low','status-medium','status-high'];
+
+function handleData(d) {
+    document.getElementById('lastUpdate').textContent = '📡 ' + new Date().toLocaleTimeString();
+    document.getElementById('svTemp').textContent = d.t?.toFixed(1) ?? '--';
+    document.getElementById('svHum').textContent  = d.h?.toFixed(1) ?? '--';
+    document.getElementById('svVoc').textContent  = d.voc ?? '--';
+    document.getElementById('svSmoke').textContent = d.smoke ?? '--';
+    document.getElementById('svH2').textContent   = d.h2 ?? '--';
+    document.getElementById('svCO').textContent   = d.co ?? '--';
+
+    const risk = d.risk ?? 0, level = d.level ?? 0;
+    document.getElementById('riskVal').textContent = risk.toFixed(1);
+    document.getElementById('riskLabel').textContent = '等级: ' + (LEVEL_NAMES[level] || '未知');
+    const riskCls = LEVEL_CLASSES[level] || 'risk-safe';
+    document.getElementById('riskVal').className = 'risk-value ' + riskCls;
+    document.getElementById('riskLabel').className = 'risk-label ' + riskCls;
+
+    const badge = document.getElementById('statusBadge');
+    badge.className = 'status-badge ' + (STATUS_CLASSES[level] || 'status-safe');
+    badge.innerHTML = `<span class="conn-dot conn-ok"></span> ● ${LEVEL_NAMES[level]}`;
+
+    document.getElementById('pv30s').textContent = (d.p30?.toFixed(0) ?? '--');
+    document.getElementById('pv60s').textContent = (d.p60?.toFixed(0) ?? '--');
+    document.getElementById('pvTTH').textContent = d.tth >= 0 ? d.tth.toFixed(0) + 's' : '不触发';
+    document.getElementById('pvR2').textContent = d.r2?.toFixed(2) ?? '--';
+
+    document.getElementById('thMin').textContent = (d.tmin?.toFixed(1) ?? '--') + ' °C';
+    document.getElementById('thMax').textContent = (d.tmax?.toFixed(1) ?? '--') + ' °C';
+    document.getElementById('thAvg').textContent = (d.tavg?.toFixed(1) ?? '--') + ' °C';
+    document.getElementById('thHot').textContent = d.thot ?? '--';
+
+    const ts = new Date().toLocaleTimeString();
+    addChartData(ts, d.t, d.h, risk, d.voc, d.smoke, d.h2, d.co);
+}
+
+// ==================== Thermal 2D Heatmap ====================
+const thermalBuffer = [null, null];
+let thermalTimer = 0, thermalRendered = false;
+
+function handleThermal(d) {
+    console.log('[Thermal] seq=' + d.seq + ' pixels=' + (d.p ? d.p.length : 0));
+    if (d.seq === 0 || d.seq === 1) {
+        thermalBuffer[d.seq] = d.p;
+        document.getElementById('thStatus').textContent = '收到 seq:' + d.seq + '/2';
+    }
+    if (thermalBuffer[0] && thermalBuffer[1]) {
+        const pixels = thermalBuffer[0].concat(thermalBuffer[1]);
+        console.log('[Thermal] RENDERING full frame, total pixels=' + pixels.length);
+        renderThermal(pixels);
+        thermalBuffer[0] = null; thermalBuffer[1] = null;
+        thermalRendered = true;
+        document.getElementById('thermalOverlay').classList.add('ok');
+        document.getElementById('thStatus').textContent = '✅ 已更新';
+    }
+    // 超时重置：30秒后如果没拼合就清掉旧buffer
+    clearTimeout(thermalTimer);
+    thermalTimer = setTimeout(() => {
+        if (thermalBuffer[0] && !thermalBuffer[1]) {
+            console.log('[Thermal] Timeout: only seq0 received, clearing buffer');
+            thermalBuffer[0] = null;
+            document.getElementById('thStatus').textContent = '超时，等待下一帧';
+        }
+    }, 15000);
+}
+
+function renderThermal(pixels) {
+    const canvas = document.getElementById('thermalCanvas');
+    const ctx = canvas.getContext('2d');
+    const W = 32, H = 24, SCALE = 10;
+    canvas.width = W * SCALE; canvas.height = H * SCALE;
+
+    let vmin = Infinity, vmax = -Infinity;
+    for (let i = 0; i < pixels.length; i++) {
+        const v = pixels[i] / 10.0;
+        if (v < vmin) vmin = v; if (v > vmax) vmax = v;
+    }
+    if (vmax - vmin < 1) vmax = vmin + 1;
+    console.log('[Thermal] T range: ' + vmin.toFixed(1) + ' ~ ' + vmax.toFixed(1) + ' °C');
+
+    const imgData = ctx.createImageData(W * SCALE, H * SCALE);
+    for (let row = 0; row < H; row++) {
+        for (let col = 0; col < W; col++) {
+            const v = pixels[row * W + col] / 10.0;
+            const t = Math.max(0, Math.min(1, (v - vmin) / (vmax - vmin)));
+            const [r, g, b] = thermalColor(t);
+            for (let dy = 0; dy < SCALE; dy++) {
+                for (let dx = 0; dx < SCALE; dx++) {
+                    const px = col * SCALE + dx;
+                    const py = (H - 1 - row) * SCALE + dy;
+                    const idx = (py * W * SCALE + px) * 4;
+                    imgData.data[idx] = r; imgData.data[idx+1] = g;
+                    imgData.data[idx+2] = b; imgData.data[idx+3] = 255;
+                }
+            }
+        }
+    }
+    ctx.putImageData(imgData, 0, 0);
+
+    // 鼠标悬停看温度
+    const wrap = document.getElementById('thermalWrap');
+    const tip = document.getElementById('thermalTip');
+    canvas.onmousemove = function(e) {
+        const rect = canvas.getBoundingClientRect();
+        const mx = Math.floor((e.clientX - rect.left) / SCALE);
+        const my = Math.floor((e.clientY - rect.top) / SCALE);
+        if (mx >= 0 && mx < W && my >= 0 && my < H) {
+            const v = pixels[(H - 1 - my) * W + mx] / 10.0;
+            tip.style.display = 'block';
+            tip.style.left = (mx * SCALE + 12) + 'px';
+            tip.style.top = (my * SCALE - 20) + 'px';
+            tip.textContent = `[${mx},${H-1-my}] ${v.toFixed(1)}°C`;
+        } else {
+            tip.style.display = 'none';
+        }
+    };
+    canvas.onmouseleave = function() { tip.style.display = 'none'; };
+}
+
+function thermalColor(t) {
+    // 蓝→青→绿→黄→红，分段线性
+    if (t < 0.1)  return [0, Math.round(t/0.1*255), 255];
+    if (t < 0.3)  { const s=(t-0.1)/0.2; return [0,255,Math.round(255*(1-s))]; }
+    if (t < 0.55) { const s=(t-0.3)/0.25; return [Math.round(255*s),255,0]; }
+    if (t < 0.8)  { const s=(t-0.55)/0.25; return [255,Math.round(255*(1-s)),0]; }
+    else          { const s=(t-0.8)/0.2; return [255,Math.round(128*s),Math.round(128*s)]; }
+}
+
+// ==================== Alert ====================
+function handleAlert(d) {
+    const list = document.getElementById('alertList');
+    if (list.querySelector('div[style]')) list.innerHTML = '';
+    const ts = new Date().toLocaleTimeString();
+    const lvl = d.level ?? 0;
+    const cls = ['low','low','medium','high'][lvl] || 'low';
+    const item = document.createElement('div');
+    item.className = 'alert-item ' + cls;
+    item.innerHTML = `<b>[${ts}]</b> ${LEVEL_NAMES[lvl]} — 风险 ${(d.risk??0).toFixed(1)} | 距高风险 ${(d.tth??0)>=0 ? d.tth.toFixed(0)+'s' : '——'}`;
+    list.prepend(item);
+    while (list.children.length > 20) list.removeChild(list.lastChild);
+}
+
+// ==================== Charts ====================
+const MAX_POINTS = 60;
+
+const chartTrend = new Chart(document.getElementById('chartTrend').getContext('2d'), {
+    type: 'line',
+    data: {
+        labels: [],
+        datasets: [
+            { label: '温度 °C', data:[], borderColor:'#f97316', backgroundColor:'rgba(249,115,22,0.1)', yAxisID:'y', tension:0.3, pointRadius:0 },
+            { label: '湿度 %', data:[], borderColor:'#3b82f6', backgroundColor:'rgba(59,130,246,0.1)', yAxisID:'y1', tension:0.3, pointRadius:0 },
+            { label: '风险值', data:[], borderColor:'#ef4444', backgroundColor:'rgba(239,68,68,0.1)', yAxisID:'y2', tension:0.3, pointRadius:0, borderWidth:2 },
+        ]
+    },
+    options: {
+        responsive:true, maintainAspectRatio:false, animation:{duration:200},
+        scales: {
+            y:  { type:'linear', position:'left',  title:{display:true,text:'°C'}, min:0,max:100, ticks:{color:'#f97316'}, grid:{color:'#1e293b'} },
+            y1: { type:'linear', position:'right', title:{display:true,text:'%'},  min:0,max:100, ticks:{color:'#3b82f6'}, grid:{display:false} },
+            y2: { type:'linear', position:'right', title:{display:true,text:'风险'}, min:0,max:100, ticks:{color:'#ef4444'}, grid:{display:false} },
+            x:  { ticks:{color:'#94a3b8',maxTicksLimit:10}, grid:{color:'#1e293b'} }
+        },
+        plugins:{ legend:{ labels:{ color:'#94a3b8' } } }
+    }
+});
+
+const chartGas = new Chart(document.getElementById('chartGas').getContext('2d'), {
+    type: 'line',
+    data: {
+        labels: [],
+        datasets: [
+            { label:'VOC', data:[], borderColor:'#a855f7', tension:0.3, pointRadius:0 },
+            { label:'Smoke', data:[], borderColor:'#64748b', tension:0.3, pointRadius:0 },
+            { label:'H₂', data:[], borderColor:'#22c55e', tension:0.3, pointRadius:0 },
+            { label:'CO', data:[], borderColor:'#eab308', tension:0.3, pointRadius:0 },
+        ]
+    },
+    options: {
+        responsive:true, maintainAspectRatio:false, animation:{duration:200},
+        scales: {
+            y: { title:{display:true,text:'值'}, ticks:{color:'#94a3b8'}, grid:{color:'#1e293b'} },
+            x: { ticks:{color:'#94a3b8',maxTicksLimit:10}, grid:{color:'#1e293b'} }
+        },
+        plugins:{ legend:{ labels:{ color:'#94a3b8' } } }
+    }
+});
+
+function addChartData(ts, temp, hum, risk, voc, smoke, h2, co) {
+    const tr = chartTrend.data;
+    tr.labels.push(ts); tr.datasets[0].data.push(temp??null); tr.datasets[1].data.push(hum??null); tr.datasets[2].data.push(risk??null);
+    while (tr.labels.length > MAX_POINTS) { tr.labels.shift(); tr.datasets.forEach(ds => ds.data.shift()); }
+    chartTrend.update('none');
+
+    const gas = chartGas.data;
+    gas.labels.push(ts); gas.datasets[0].data.push(voc??null); gas.datasets[1].data.push(smoke??null); gas.datasets[2].data.push(h2??null); gas.datasets[3].data.push(co??null);
+    while (gas.labels.length > MAX_POINTS) { gas.labels.shift(); gas.datasets.forEach(ds => ds.data.shift()); }
+    chartGas.update('none');
+}
+
+// ==================== Init ====================
+fillConfig(); connectMQTT();
+
+const origTitle = document.title;
+setInterval(() => {
+    const badge = document.getElementById('statusBadge');
+    document.title = (badge && badge.classList.contains('status-high')) ? (document.title === origTitle ? '⚠️ 高风险!!!' : origTitle) : origTitle;
+}, 1000);
+</script>
+</body>
+</html>
